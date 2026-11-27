@@ -82,6 +82,7 @@ lipo -create \
   -output "$MACOS_DIR/$CLI_EXECUTABLE_NAME"
 chmod +x "$MACOS_DIR/$CLI_EXECUTABLE_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+mkdir -p "$RESOURCES_DIR/zh-Hans.lproj"
 if [ -f "$ICON_OUTPUT" ]; then
   cp "$ICON_OUTPUT" "$RESOURCES_DIR/AppIcon.icns"
 fi

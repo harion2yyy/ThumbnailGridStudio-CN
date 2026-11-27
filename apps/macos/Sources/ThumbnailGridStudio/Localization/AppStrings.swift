@@ -99,16 +99,27 @@ enum AppStrings {
         formatted("update.error_message", message)
     }
 
+    private static func languageBundle(code: String = "en") -> Bundle {
+        let candidates: [Bundle] = [Bundle.module, Bundle.main]
+        for b in candidates {
+            if let p = b.path(forResource: code, ofType: "lproj"),
+               let lb = Bundle(path: p) {
+                return lb
+            }
+        }
+        return Bundle.module
+    }
+
     private static func text(_ key: String) -> String {
-        Bundle.module.localizedString(forKey: key, value: nil, table: "Localizable")
+        languageBundle(code: "en").localizedString(forKey: key, value: nil, table: "Localizable")
     }
 
     private static func text(_ key: String, defaultValue: String) -> String {
-        let localized = Bundle.module.localizedString(forKey: key, value: nil, table: "Localizable")
+        let localized = languageBundle(code: "en").localizedString(forKey: key, value: nil, table: "Localizable")
         return localized == key ? defaultValue : localized
     }
 
     private static func formatted(_ key: String, _ arguments: CVarArg...) -> String {
-        String(format: text(key), locale: Locale.current, arguments: arguments)
+        String(format: text(key), locale: Locale(identifier: "en_US"), arguments: arguments)
     }
 }

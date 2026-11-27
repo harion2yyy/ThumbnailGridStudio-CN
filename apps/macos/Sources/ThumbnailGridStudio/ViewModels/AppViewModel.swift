@@ -36,6 +36,7 @@ final class AppViewModel: ObservableObject {
     let supportedDropTypeIdentifiers: [String] = {
         var identifiers = [
             UTType.fileURL.identifier,
+            UTType.folder.identifier,
             UTType.movie.identifier,
             UTType.mpeg4Movie.identifier,
             UTType.quickTimeMovie.identifier
@@ -79,6 +80,23 @@ final class AppViewModel: ObservableObject {
             self.selectedVideoID = videos[selectedIndex].id
         } else {
             self.selectedVideoID = videos.last?.id
+        }
+    }
+
+
+    func removeVideos(withIDs ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let firstRemovedIndex = videos.firstIndex(where: { ids.contains($0.id) })
+        videos.removeAll { ids.contains($0.id) }
+
+        if let current = selectedVideoID, videos.contains(where: { $0.id == current }) {
+            return
+        }
+        if let idx = firstRemovedIndex, !videos.isEmpty {
+            let clamped = min(idx, videos.count - 1)
+            selectedVideoID = videos[clamped].id
+        } else {
+            selectedVideoID = videos.first?.id
         }
     }
 
@@ -175,14 +193,7 @@ final class AppViewModel: ObservableObject {
 
     func startRendering() async {
         guard !videos.isEmpty else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = AppStrings.startPrompt
-
-        guard panel.runModal() == .OK, let directory = panel.url else { return }
-        await renderAndExportAll(to: directory)
+        await renderAndExportAll()
     }
 
     func checkForUpdates() async {
@@ -292,7 +303,7 @@ final class AppViewModel: ObservableObject {
         return image
     }
 
-    private func renderAndExportAll(to directory: URL) async {
+    private func renderAndExportAll() async {
         isRendering = true
         isExporting = true
         defer {
@@ -341,7 +352,7 @@ final class AppViewModel: ObservableObject {
                 }
             },
             operation: { input in
-                await Self.processRenderJob(input: input, directory: directory, configuration: configuration)
+                await Self.processRenderJob(input: input, configuration: configuration)
             }
         )
     }
@@ -727,19 +738,41 @@ final class AppViewModel: ObservableObject {
             guard let data = image.jpegData(compressionFactor: 0.92) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            try data.write(to: url, options: .withoutOverwriting)
+            try data.write(to: url)
         case .png:
             guard let data = image.pngData() else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            try data.write(to: url, options: .withoutOverwriting)
+            try data.write(to: url)
         }
+    }
+
+    private func extractDroppedFileURL(from provider: NSItemProvider) async -> URL? {
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            let loaded: URL? = await withCheckedContinuation { continuation in
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let url = item as? URL {
+                        continuation.resume(returning: url)
+                    } else if let data = item as? Data,
+                              let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        continuation.resume(returning: url)
+                    } else if let str = item as? String,
+                              let url = URL(string: str) {
+                        continuation.resume(returning: url)
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+            if let loaded { return loaded }
+        }
+        return try? await provider.loadVideoFileURL()
     }
 
     private func loadDroppedURLs(from providers: [NSItemProvider]) async -> [URL] {
         var urls: [URL] = []
         for provider in providers {
-            if let url = try? await provider.loadVideoFileURL() {
+            if let url = await extractDroppedFileURL(from: provider) {
                 urls.append(url)
             }
         }
@@ -753,12 +786,27 @@ final class AppViewModel: ObservableObject {
 
         for url in urls {
             if isDirectory(url) {
-                let directChildren = (try? fileManager.contentsOfDirectory(
+                var discoveredFiles: [URL] = []
+                if let enumerator = fileManager.enumerator(
                     at: url,
-                    includingPropertiesForKeys: [.isRegularFileKey],
-                    options: [.skipsHiddenFiles]
-                )) ?? []
-                for child in directChildren where isRegularFile(child, fileManager: fileManager) {
+                    includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                ) {
+                    while let next = enumerator.nextObject() {
+                        guard let child = next as? URL else { continue }
+                        let ext = child.pathExtension
+                        guard !ext.isEmpty,
+                              Self.supportedVideoExtensions.contains(where: { $0.caseInsensitiveCompare(ext) == .orderedSame }),
+                              isRegularFile(child, fileManager: fileManager) else {
+                            continue
+                        }
+                        discoveredFiles.append(child)
+                    }
+                }
+                discoveredFiles.sort {
+                    $0.path.localizedStandardCompare($1.path) == .orderedAscending
+                }
+                for child in discoveredFiles {
                     if seen.insert(child).inserted {
                         resolved.append(child)
                     }
@@ -806,7 +854,6 @@ final class AppViewModel: ObservableObject {
 
     nonisolated private static func processRenderJob(
         input: RenderJobInput,
-        directory: URL,
         configuration: RenderConfiguration
     ) async -> RenderJobResult {
         var createdSeparateThumbnailFolder: URL?
@@ -827,14 +874,18 @@ final class AppViewModel: ObservableObject {
                 audioCodecs = renderMetadata.audioCodecs
             }
 
-            let targetURL = directory.appendingPathComponent(
-                outputFileName(fileName: input.fileName, exportFormat: configuration.exportFormat)
+            // Save the contact sheet beside its source video.
+            let targetURL = ExportPathResolver.contactSheetURL(
+                for: input.url,
+                format: configuration.exportFormat,
+                rows: configuration.rows,
+                columns: configuration.columns
             )
-            try ensurePathDoesNotExist(targetURL)
-
+            
             let separateThumbnailFolder: URL?
             if configuration.exportSeparateThumbnails {
-                let folder = separateThumbnailFolderURL(for: input.fileName, in: directory)
+                // Keep optional full-resolution frame exports beside the source video too.
+                let folder = ExportPathResolver.separateThumbnailsDirectory(for: input.url)
                 try ensurePathDoesNotExist(folder)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 createdSeparateThumbnailFolder = folder
@@ -910,16 +961,6 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    nonisolated private static func outputFileName(fileName: String, exportFormat: ExportFormat) -> String {
-        let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
-        return "\(stem).\(exportFormat.fileExtension)"
-    }
-
-    nonisolated private static func separateThumbnailFolderURL(for fileName: String, in directory: URL) -> URL {
-        let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
-        return directory.appendingPathComponent(stem, isDirectory: true)
-    }
-
     nonisolated private static func writeSeparateThumbnail(
         _ thumbnail: ThumbnailFrame,
         index: Int,
@@ -947,12 +988,12 @@ final class AppViewModel: ObservableObject {
             guard let data = image.jpegData(compressionFactor: 0.92) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            try data.write(to: url, options: .withoutOverwriting)
+            try data.write(to: url)
         case .png:
             guard let data = image.pngData() else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            try data.write(to: url, options: .withoutOverwriting)
+            try data.write(to: url)
         }
     }
 
