@@ -25,7 +25,7 @@ The repository contains two native implementations:
     <th width="50%">Windows</th>
   </tr>
   <tr>
-    <td width="50%"><img src="./apps/macos/screen.png" alt="Thumbnail Grid Studio macOS" /></td>
+    <td width="50%"><img src="./apps/macos/Xnip2026-11-27_20-36-01.jpg" alt="Thumbnail Grid Studio CN macOS" /></td>
     <td width="50%"><img src="./apps/windows/screen.png" alt="Thumbnail Grid Studio Windows" /></td>
   </tr>
 </table>
